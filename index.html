@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Observatory practice (DevTools drill)</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 16px; color: #222; background: #faf7f0; }
+  h1 { margin-bottom: 4px; }
+  .muted { color: #666; }
+  .card { background: #fff; border: 1px solid #ddd; border-radius: 10px; padding: 18px; margin: 18px 0; }
+  button { font-size: 16px; padding: 8px 16px; border-radius: 8px; border: 1px solid #b07a17; background: #e3a72f; cursor: pointer; }
+  button.ghost { background: #fff; }
+  #screen { font: 28px ui-monospace, monospace; background: #111; color: #7cfc9a; padding: 18px; border-radius: 8px; min-height: 40px; }
+  label { display: block; margin: 10px 0 4px; }
+  input { font-size: 16px; padding: 6px 8px; width: 260px; }
+  .ok { color: #08752e; font-weight: 600; } .bad { color: #b3261e; font-weight: 600; }
+  ol li, table td { margin: 4px 0; padding: 2px 8px 2px 0; vertical-align: top; }
+  details { margin-top: 10px; }
+</style>
+</head>
+<body>
+<h1>Observatory practice</h1>
+<p class="muted">Practise finding hidden values with browser DevTools (F12). New random values on every visit, or press "New values".</p>
+
+<div class="card">
+  <b>Your routine</b>
+  <ol>
+    <li>Press <b>F12</b>. Console: tick <b>Info</b> + <b>Verbose</b> under "Default levels". Network: tick <b>Keep log</b> (or "Preserve log").</li>
+    <li>Press <b>Step onto the console</b>.</li>
+    <li>Find the 4 values with DevTools and answer the debrief below.</li>
+  </ol>
+  <button id="step">Step onto the console</button>
+  <button id="reset" class="ghost">New values</button>
+  <span id="sw-status" class="muted"></span>
+</div>
+
+<div class="card" id="console-card" style="display:none">
+  <b>Observatory screen</b> <span id="console-n" class="muted"></span>
+  <div id="screen"><span id="console-live">…</span></div>
+  <div id="console-panel"></div>
+</div>
+
+<div class="card">
+  <b>Debrief</b>
+  <label>1. What pressure did the screen show, in hPa? (number only)</label>
+  <input id="a-pressure">
+  <label>2. The console page hid a crew code. It was not shown on the screen. What was it?</label>
+  <input id="a-crew">
+  <label>3. The console wrote a calibration number to the developer console. What was it?</label>
+  <input id="a-calibration">
+  <label>4. The server sent a trace value in an HTTP response header. What was it?</label>
+  <input id="a-trace">
+  <p><button id="check">Check answers</button></p>
+  <div id="result"></div>
+
+  <details>
+    <summary>Hints (where to look)</summary>
+    <table>
+      <tr><td><b>Pressure</b></td><td>Watch the screen, or Elements, Ctrl+F <code>console-live</code>; wait for "Pressure … hPa".</td></tr>
+      <tr><td><b>Crew code</b></td><td>Elements, Ctrl+F <code>maintenance</code> (hidden span, attribute, or comment).</td></tr>
+      <tr><td><b>Calibration</b></td><td>Console, filter <code>observatory</code>; Info level must be on.</td></tr>
+      <tr><td><b>Trace</b></td><td>Network, filter <code>console</code>; click it, then Headers, then Response Headers; the header with "trace" in its name.</td></tr>
+    </table>
+    <p class="muted">Missed the log or request? Keep DevTools open and press "Step onto the console" again.</p>
+  </details>
+</div>
+
+<script>
+const pick = (s) => s[Math.floor(Math.random() * s.length)];
+const rnd = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+function makeSecrets() {
+  const L = "ABCDEFGHIJKLMNOPQRSTUVWXYZ", H = "0123456789abcdef";
+  const pressure = rnd(985, 1035);
+  const readings = [`Pressure ${pressure} hPa`, `Temperature ${(5 + Math.random() * 27).toFixed(1)} °C`,
+    `Humidity ${rnd(30, 95)} %`, `Wind ${rnd(0, 40)} km/h`, `Visibility ${rnd(2, 20)} km`].sort(() => Math.random() - 0.5);
+  return {
+    crew: pick(L) + pick(L) + pick(L) + "-" + rnd(100, 999),
+    calibration: String(rnd(1000, 9999)),
+    trace: "tr-" + Array.from({ length: 10 }, () => pick(H)).join(""),
+    pressure: String(pressure), readings,
+  };
+}
+let S = makeSecrets();
+
+// Register the service worker that adds the trace header to api/console responses.
+const swReady = ("serviceWorker" in navigator)
+  ? navigator.serviceWorker.register("sw.js").then(() => navigator.serviceWorker.ready)
+  : Promise.resolve(null);
+swReady.then(() => {
+  if (!navigator.serviceWorker?.controller) {
+    document.getElementById("sw-status").textContent = " (first visit: reload the page once so the trace header works)";
+  }
+});
+
+let timer;
+document.getElementById("step").onclick = async () => {
+  await swReady;
+  navigator.serviceWorker?.controller?.postMessage({ type: "trace", value: S.trace });
+  document.getElementById("console-card").style.display = "";
+  // Crew code: three invisible copies (attribute, hidden element, HTML comment)
+  const panel = document.getElementById("console-panel");
+  panel.dataset.crew = S.crew;
+  panel.innerHTML = `<span hidden class="maintenance">${S.crew}</span>`;
+  panel.append(document.createComment(` maintenance: ${S.crew} `));
+  // Calibration number: logged at info level
+  console.info("[observatory]", S.calibration);
+  // Trace value: only in the response header of this request (added by the service worker)
+  setTimeout(() => fetch("api/console").catch(() => {}), 50);
+  // Screen: cycles through the readings, one per second
+  clearInterval(timer);
+  const start = Date.now();
+  const show = () => {
+    const i = Math.floor((Date.now() - start) / 1000) % S.readings.length;
+    document.getElementById("console-live").textContent = S.readings[i];
+    document.getElementById("console-n").textContent = `(${i + 1} of ${S.readings.length})`;
+  };
+  show(); timer = setInterval(show, 1000);
+};
+
+document.getElementById("reset").onclick = () => {
+  S = makeSecrets();
+  clearInterval(timer);
+  document.getElementById("console-card").style.display = "none";
+  document.getElementById("result").innerHTML = "<span class='muted'>New values ready. Press Step onto the console.</span>";
+  for (const k of ["pressure", "crew", "calibration", "trace"]) document.getElementById("a-" + k).value = "";
+};
+
+document.getElementById("check").onclick = () => {
+  document.getElementById("result").innerHTML = ["pressure", "crew", "calibration", "trace"].map((k) => {
+    const ok = document.getElementById("a-" + k).value.trim().toLowerCase() === S[k].toLowerCase();
+    return `<div class="${ok ? "ok" : "bad"}">${ok ? "✔" : "✘"} ${k}</div>`;
+  }).join("");
+};
+</script>
+</body>
+</html>
